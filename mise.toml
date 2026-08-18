@@ -1,0 +1,5 @@
+# Local build bootstrap: `mise install` then `cargo build --profile opt`.
+# Kept in the fork only — upstream pins the toolchain via rust-toolchain.toml,
+# which mise's rust backend also honors for the exact channel/components.
+[tools]
+rust = "1.90.0"
