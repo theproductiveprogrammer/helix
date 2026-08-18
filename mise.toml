@@ -1,5 +1,38 @@
-# Local build bootstrap: `mise install` then `cargo build --profile opt`.
-# Kept in the fork only — upstream pins the toolchain via rust-toolchain.toml,
-# which mise's rust backend also honors for the exact channel/components.
+# Local build bootstrap: `mise install` for the toolchain, `mise run setup`
+# for a full fresh-machine build. Kept in the fork only — upstream pins the
+# toolchain via rust-toolchain.toml, which mise's rust backend also honors.
 [tools]
 rust = "1.90.0"
+
+[tasks.build]
+description = "Build the optimized hx binary at target/opt/hx"
+run = "cargo build --profile opt"
+
+[tasks.link-runtime]
+description = "Point target/opt/runtime at the repo's runtime (themes, queries, grammars)"
+depends = ["build"]
+run = "ln -sfn ../../runtime target/opt/runtime"
+
+[tasks.grammars]
+description = "Fetch and compile tree-sitter grammars (slow; needed once per machine)"
+depends = ["link-runtime"]
+run = [
+  "target/opt/hx --grammar fetch",
+  "target/opt/hx --grammar build",
+]
+
+[tasks.setup]
+description = "Fresh-machine setup: build hx, link runtime, build grammars"
+depends = ["grammars"]
+run = "target/opt/hx --health | head -8"
+
+[tasks.ci]
+description = "Everything upstream CI checks: fmt, clippy, tests, docgen drift"
+run = [
+  "cargo fmt --all --check",
+  "cargo clippy --workspace --all-targets -- -D warnings",
+  "cargo test --workspace",
+  "cargo integration-test",
+  "cargo xtask docgen",
+  "git diff --exit-code book/src/generated",
+]
