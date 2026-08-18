@@ -368,6 +368,7 @@ impl MappableCommand {
         page_cursor_half_up, "Move page and cursor half up",
         page_cursor_half_down, "Move page and cursor half down",
         select_all, "Select whole document",
+        select_previous_selection, "Select previous selection",
         select_regex, "Select all regex matches inside selections",
         split_selection, "Split selections on regex matches",
         split_selection_on_newline, "Split selection on newlines",
@@ -5927,6 +5928,24 @@ fn save_selection(cx: &mut Context) {
     let (view, doc) = current!(cx.editor);
     push_jump(view, doc);
     cx.editor.set_status("Selection saved to jumplist");
+}
+
+// The problem is a stray keypress wipes out a carefully built selection with no way back.
+// The way we solve this is by restoring the last delicate selection (wider than a few
+// characters or multi-line); bare cursor motions are never preserved, so moving around
+// cannot clobber it.
+// flow: Goto minor mode — user presses g v to re-select the previous selection
+fn select_previous_selection(cx: &mut Context) {
+    let scrolloff = cx.editor.config().scrolloff;
+    let (view, doc) = current!(cx.editor);
+    let prev = doc.previous_selection(view.id).cloned();
+    match prev {
+        Some(prev) if prev != *doc.selection(view.id) => {
+            doc.set_selection(view.id, prev);
+            view.ensure_cursor_in_view(doc, scrolloff);
+        }
+        _ => cx.editor.set_status("No previous selection"),
+    }
 }
 
 fn rotate_view(cx: &mut Context) {

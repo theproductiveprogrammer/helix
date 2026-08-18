@@ -142,6 +142,11 @@ pub struct Document {
     pub(crate) id: DocumentId,
     text: Rope,
     selections: HashMap<ViewId, Selection>,
+    /// The last delicate selection each view had (a range wider than a few
+    /// characters or spanning more than one line), kept valid across edits, so
+    /// `select_previous_selection` (gv) can restore it. Bare cursors and other
+    /// trivial selections are never recorded here.
+    previous_selections: HashMap<ViewId, Selection>,
     view_data: HashMap<ViewId, ViewData>,
     pub active_snippet: Option<ActiveSnippet>,
 
@@ -326,12 +331,29 @@ pub struct DocumentInlayHintsId {
 }
 
 use std::{fmt, mem};
+// Widest a range may be while still counting as trivial to rebuild by hand.
+const PRESERVE_SELECTION_WIDTH: usize = 3;
+
+// The problem is every cursor motion is itself a selection in helix, so remembering all of
+// them would make gv return to wherever the cursor was one step ago instead of a selection
+// the user actually built. The way we solve this is by only preserving selections that are
+// delicate: a range wider than a few characters or spanning more than one line. Extra
+// cursors alone don't qualify — a multicursor survives ordinary motions, so it isn't
+// delicate, though its ranges still count if they are wide.
+fn worth_preserving(selection: &Selection, text: &Rope) -> bool {
+    selection.ranges().iter().any(|range| {
+        range.to() - range.from() > PRESERVE_SELECTION_WIDTH
+            || text.char_to_line(range.from()) != text.char_to_line(range.to().saturating_sub(1))
+    })
+}
+
 impl fmt::Debug for Document {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Document")
             .field("id", &self.id)
             .field("text", &self.text)
             .field("selections", &self.selections)
+            .field("previous_selections", &self.previous_selections)
             .field("inlay_hints_oudated", &self.inlay_hints_oudated)
             .field("text_annotations", &self.inlay_hints)
             .field("view_data", &self.view_data)
@@ -740,6 +762,7 @@ impl Document {
             has_bom,
             text,
             selections: HashMap::default(),
+            previous_selections: HashMap::default(),
             inlay_hints: HashMap::default(),
             inlay_hints_oudated: false,
             view_data: Default::default(),
@@ -1393,10 +1416,19 @@ impl Document {
     }
 
     /// Select text within the [`Document`].
+    // Understand: this also records the outgoing selection, when it is worth rebuilding,
+    // so `select_previous_selection` (gv) can restore it. Trivial selections (a bare
+    // cursor, a single-line motion) are deliberately not recorded, so moving around
+    // after losing a real selection cannot clobber it.
     pub fn set_selection(&mut self, view_id: ViewId, selection: Selection) {
         // TODO: use a transaction?
-        self.selections
-            .insert(view_id, selection.ensure_invariants(self.text().slice(..)));
+        let selection = selection.ensure_invariants(self.text().slice(..));
+        if let Some(old) = self.selections.get(&view_id) {
+            if *old != selection && worth_preserving(old, &self.text) {
+                self.previous_selections.insert(view_id, old.clone());
+            }
+        }
+        self.selections.insert(view_id, selection);
         helix_event::dispatch(SelectionDidChange {
             doc: self,
             view: view_id,
@@ -1439,6 +1471,7 @@ impl Document {
     /// Remove a view's selection and inlay hints from this document.
     pub fn remove_view(&mut self, view_id: ViewId) {
         self.selections.remove(&view_id);
+        self.previous_selections.remove(&view_id);
         self.view_data.remove(&view_id);
         self.inlay_hints.remove(&view_id);
         self.jump_labels.remove(&view_id);
@@ -1480,7 +1513,11 @@ impl Document {
         self.modified_since_accessed = true;
         self.version += 1;
 
-        for selection in self.selections.values_mut() {
+        for selection in self
+            .selections
+            .values_mut()
+            .chain(self.previous_selections.values_mut())
+        {
             *selection = selection
                 .clone()
                 // Map through changes
@@ -2082,6 +2119,12 @@ impl Document {
     #[inline]
     pub fn selections(&self) -> &HashMap<ViewId, Selection> {
         &self.selections
+    }
+
+    // The last delicate (wide or multi-line) selection this view replaced, if any.
+    #[inline]
+    pub fn previous_selection(&self, view_id: ViewId) -> Option<&Selection> {
+        self.previous_selections.get(&view_id)
     }
 
     fn view_data(&self, view_id: ViewId) -> &ViewData {

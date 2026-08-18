@@ -321,6 +321,35 @@ async fn test_undo_redo() -> anyhow::Result<()> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn test_select_previous_selection() -> anyhow::Result<()> {
+    // A collapsed multi-line selection comes back with gv.
+    test(("#[a|]#bc\ndef\n", "%;gv", "#[abc\ndef\n|]#")).await?;
+
+    // Plain cursor motions after the collapse don't clobber the preserved selection.
+    test(("#[a|]#bc\ndef\n", "%;ggllgv", "#[abc\ndef\n|]#")).await?;
+
+    // A wide single-line selection comes back with gv.
+    test(("#[a|]#bcdef\n", "fe;gv", "#[abcde|]#f\n")).await?;
+
+    // Selections at or under the width threshold are not preserved.
+    test(("#[a|]#bcdef\n", "fc;gv", "ab#[c|]#def\n")).await?;
+
+    // Multiple bare cursors are not delicate (they survive motions), so
+    // reducing to the primary records nothing.
+    test(("#[a|]#bc\ndef\n", "C,gv", "abc\n#[d|]#ef\n")).await?;
+
+    // Bare cursor movements are never preserved: gv without a real prior
+    // selection is a no-op.
+    test(("#[a|]#bc\ndef\n", "llgv", "ab#[c|]#\ndef\n")).await?;
+
+    // The preserved selection is mapped through edits: insert a character
+    // inside it, then gv restores the grown selection.
+    test(("#[a|]#bc\ndef\n", "%;gglix<esc>gv", "#[axbc\ndef\n|]#")).await?;
+
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn test_extend_line() -> anyhow::Result<()> {
     // extend with line selected then count
     test((
